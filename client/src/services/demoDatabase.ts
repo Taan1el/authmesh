@@ -1,5 +1,6 @@
 import { createSeedState, DemoApiKeyRecord } from './demoSeed.js';
 import { AuditEvent, Role, User } from '../../../shared/types.js';
+import { clearSampleStorageProblem, reportSampleStorageProblem } from '../local/storageProblem.js';
 
 // Namespaced so it never collides with anything else the page might store,
 // and versioned so a future shape change can start clean instead of trying
@@ -73,9 +74,11 @@ export class DemoDatabase {
         auditLedger: this.auditLedger,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(shape));
-    } catch {
-      // Best effort only; the demo still works for the rest of this session
-      // if storage is unavailable or full.
+      clearSampleStorageProblem();
+    } catch (error) {
+      // The demo keeps working from memory for the rest of this session. The
+      // page says so, so the person knows to export a copy.
+      reportSampleStorageProblem(error);
     }
   }
 

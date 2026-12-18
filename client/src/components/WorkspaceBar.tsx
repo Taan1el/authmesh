@@ -13,6 +13,7 @@ import {
   workspaceState,
   type WorkspaceMode,
 } from '../local/policyWorkspace.js';
+import { sampleStorageProblem, subscribeStorageProblem } from '../local/storageProblem.js';
 import { pluralize } from '../utils/pluralize.js';
 import { ConfirmDialog, Dialog } from './Dialog';
 
@@ -129,6 +130,7 @@ const ImportDialog: React.FC<ImportDialogProps> = ({ saved, onClose, onImported 
 /** Switch between sample data and your own workspace, and import or export the policy. */
 export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({ samplePolicy }) => {
   const state = useSyncExternalStore(subscribeWorkspace, workspaceState, workspaceState);
+  const sampleProblem = useSyncExternalStore(subscribeStorageProblem, sampleStorageProblem, () => '');
   const [importing, setImporting] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -201,10 +203,17 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({ samplePolicy }) => {
       </p>
       <div role="status" className="workspace-status">
         {flash && <p className="workspace-note">{flash}</p>}
-        {inWorkspace && state.unbacked && (
+        {inWorkspace && state.unbacked && !state.saveError && (
           <p className="workspace-note">
             Changes are saved in this browser only.{' '}
             <button type="button" className="link-btn" disabled={busy} onClick={() => void exportPolicy()}>Export a backup file</button>
+          </p>
+        )}
+        {inWorkspace && state.policy && (
+          <p className="workspace-note" data-persistence={state.persistence}>
+            {state.persistence === 'granted'
+              ? 'The browser will keep this workspace when it clears space.'
+              : 'The browser may clear this workspace when it runs low on space. Export a backup file to keep a copy.'}
           </p>
         )}
         {state.notice && (
@@ -215,6 +224,18 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({ samplePolicy }) => {
         )}
       </div>
       {error && !importing && <p role="alert" className="is-bad workspace-note">{error}</p>}
+      {inWorkspace && state.saveError && (
+        <p role="alert" className="is-bad workspace-note">
+          {state.saveError}{' '}
+          <button type="button" className="link-btn" disabled={busy || !activePolicy} onClick={() => void exportPolicy()}>Export a backup file</button>
+        </p>
+      )}
+      {!inWorkspace && sampleProblem && (
+        <p role="alert" className="is-bad workspace-note">
+          {sampleProblem}{' '}
+          <button type="button" className="link-btn" disabled={busy || !activePolicy} onClick={() => void exportPolicy()}>Export a backup file</button>
+        </p>
+      )}
 
       {importing && (
         <ImportDialog

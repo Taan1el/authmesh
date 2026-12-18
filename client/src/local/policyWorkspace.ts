@@ -11,7 +11,16 @@ import {
   type WorkspaceMode,
 } from './workspace.js';
 
+import { storageWriteError } from './storageProblem.js';
+
 export type { WorkspaceMode } from './workspace.js';
+export { StorageWriteError } from './storageProblem.js';
+
+/**
+ * Whether the browser promised to keep the workspace when it clears space.
+ * `unknown` means it was not asked yet and nothing is promised.
+ */
+export type Persistence = 'unknown' | 'granted' | 'denied' | 'unsupported';
 
 /**
  * The saved shape of the workspace: the policy being edited, and `backup`,
@@ -35,9 +44,22 @@ export interface WorkspaceState {
   unbacked: boolean;
   /** Set when another tab saved the workspace and this tab picked up the change. */
   notice: string;
+  /** Set when the last write to browser storage failed. The change is still held in memory; cleared by the next save that works. */
+  saveError: string;
+  persistence: Persistence;
 }
 
-let state: WorkspaceState = { ready: false, mode: 'sample', policy: null, backup: null, unbacked: false, notice: '' };
+let state: WorkspaceState = {
+  ready: false,
+  mode: 'sample',
+  policy: null,
+  backup: null,
+  unbacked: false,
+  notice: '',
+  saveError: '',
+  persistence: 'unknown',
+};
+let persistenceAsked = false;
 let revision = 0;
 let ready: Promise<void> | undefined;
 let stopListening: (() => void) | undefined;
@@ -90,6 +112,7 @@ async function readAll(): Promise<void> {
   const restored = restore(saved.data);
   revision = saved.revision;
   publish({ ready: true, mode, policy: restored.policy, backup: restored.backup });
+  void readPersistence();
 }
 
 /** Another tab saved the workspace: take its version. Edits made here are already saved, so none are lost. */
@@ -111,13 +134,51 @@ export function initializeWorkspace(): Promise<void> {
   return ready;
 }
 
+/**
+ * After the first save that worked, asks the browser once to keep the
+ * workspace when it clears space. Safari can drop script-written data after
+ * a week without a visit, so the answer is shown next to the workspace.
+ */
+async function askForPersistence(): Promise<void> {
+  if (persistenceAsked) return;
+  persistenceAsked = true;
+  const storage = typeof navigator === 'undefined' ? undefined : navigator.storage;
+  if (!storage || typeof storage.persist !== 'function') {
+    publish({ persistence: 'unsupported' });
+    return;
+  }
+  try {
+    publish({ persistence: (await storage.persist()) ? 'granted' : 'denied' });
+  } catch {
+    publish({ persistence: 'denied' });
+  }
+}
+
+/** Reads, without asking, whether a saved workspace is already protected. */
+async function readPersistence(): Promise<void> {
+  const storage = typeof navigator === 'undefined' ? undefined : navigator.storage;
+  if (!storage || typeof storage.persisted !== 'function') return;
+  try {
+    if (await storage.persisted()) {
+      persistenceAsked = true;
+      publish({ persistence: 'granted' });
+    }
+  } catch {
+    // The state stays unknown.
+  }
+}
+
 export function dismissNotice(): void {
   if (state.notice) publish({ notice: '' });
 }
 
 export async function chooseWorkspaceMode(next: WorkspaceMode): Promise<void> {
   await initializeWorkspace();
-  await saveMode(next);
+  try {
+    await saveMode(next);
+  } catch (error) {
+    throw storageWriteError(error);
+  }
   publish({ mode: next, notice: '' });
 }
 
@@ -129,9 +190,15 @@ export async function chooseWorkspaceMode(next: WorkspaceMode): Promise<void> {
 export async function replaceWorkspace(policy: Policy, backup: Policy | null): Promise<void> {
   // An explicit import or restart can replace an unreadable saved workspace.
   await initializeWorkspace().catch(() => undefined);
-  revision = await saveWorkspace(toStored(policy, backup), { mode: 'workspace' });
+  try {
+    revision = await saveWorkspace(toStored(policy, backup), { mode: 'workspace' });
+  } catch (error) {
+    // Nothing was replaced: the saved workspace, if any, is still what is shown.
+    throw storageWriteError(error);
+  }
   ready = Promise.resolve();
-  publish({ ready: true, mode: 'workspace', policy, backup, notice: '' });
+  publish({ ready: true, mode: 'workspace', policy, backup, notice: '', saveError: '' });
+  void askForPersistence();
 }
 
 async function conflictFallback(error: unknown): Promise<never> {
@@ -154,9 +221,16 @@ export async function updatePolicy(change: (current: Policy) => Policy): Promise
   try {
     revision = await saveWorkspace(toStored(next, state.backup), { expectedRevision: revision });
   } catch (error) {
-    return conflictFallback(error);
+    if (error instanceof WorkspaceConflictError) return conflictFallback(error);
+    // The browser refused the write (a full quota, for example). The change
+    // stays on the page so a backup can still be exported, and the next save
+    // writes everything again.
+    const failure = storageWriteError(error);
+    publish({ policy: next, saveError: failure.message });
+    throw failure;
   }
-  publish({ policy: next });
+  publish({ policy: next, saveError: '' });
+  void askForPersistence();
 }
 
 /** Records that the current policy was written to a file, so the backup reminder goes away. */
@@ -167,22 +241,34 @@ export async function markBackedUp(): Promise<void> {
   try {
     revision = await saveWorkspace(toStored(current, current), { expectedRevision: revision });
   } catch (error) {
-    return conflictFallback(error);
+    if (error instanceof WorkspaceConflictError) return conflictFallback(error);
+    // The file was already written. Only the note that it was is missing from storage.
+    publish({ backup: current, saveError: storageWriteError(error).message });
+    return;
   }
-  publish({ backup: current });
+  publish({ backup: current, saveError: '' });
 }
 
 export async function removeWorkspace(): Promise<void> {
   // A workspace that cannot be read must still be possible to clear.
   await initializeWorkspace().catch(() => undefined);
-  revision = await clearWorkspace();
+  try {
+    revision = await clearWorkspace();
+  } catch (error) {
+    throw storageWriteError(error, true);
+  }
   ready = Promise.resolve();
-  publish({ ready: true, policy: null, backup: null, notice: '' });
+  publish({ ready: true, policy: null, backup: null, notice: '', saveError: '' });
 }
 
 export function startEmptyPolicy(): Promise<void> {
   const policy = emptyPolicy();
   return replaceWorkspace(policy, policy);
+}
+
+/** Test helper: forgets that the browser was already asked to keep the workspace. */
+export function resetPersistenceRequest(): void {
+  persistenceAsked = false;
 }
 
 /** Test helper: stops listening to other tabs. */
