@@ -121,6 +121,17 @@ describe('body size and content type', () => {
     expect(charset.status).toBe(201);
   });
 
+  it('answers 415 for a compressed body instead of inflating it', async () => {
+    const { gzipSync } = await import('node:zlib');
+    const res = await request(app)
+      .post('/api/users')
+      .set('Content-Type', 'application/json')
+      .set('Content-Encoding', 'gzip')
+      .send(gzipSync(JSON.stringify({ name: 'A', email: 'a@b.test', role: 'viewer' })));
+    expect(res.status).toBe(415);
+    expect(res.headers['content-type']).toMatch(PROBLEM);
+  });
+
   it('answers 400 with a plain message for JSON that does not parse', async () => {
     const res = await request(app).post('/api/users').set('Content-Type', 'application/json').send('{"name": ');
     expect(res.status).toBe(400);

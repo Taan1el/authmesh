@@ -79,7 +79,9 @@ export function createApp(dbPath?: string, shouldSeed = true, options: AppOption
   });
 
   app.use('/api', requireJsonBody);
-  app.use(express.json({ limit: JSON_BODY_LIMIT }));
+  // Compressed request bodies are refused (415): no client sends one, and
+  // reading them is what the body-parser advisory GHSA-27r3-jxmh-p828 is about.
+  app.use(express.json({ limit: JSON_BODY_LIMIT, inflate: false }));
 
   // Mount API router
   app.use('/api', createApiRouter(db, config.rateLimit));
