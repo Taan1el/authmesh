@@ -7,3 +7,15 @@ docs
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+.env
+.env.*
+!.env.example
+!.env.pages
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.pages
+coverage
+**/coverage
+server/data
+**/test-results

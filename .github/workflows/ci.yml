@@ -55,8 +55,10 @@ jobs:
           done
           test "$ok" = "1"
           grep -qi '<div id="root"' index.html
+          curl -fsS http://127.0.0.1:4000/livez | grep -q '"alive"'
+          curl -fsS http://127.0.0.1:4000/readyz | grep -q '"ready"'
           healthy=0
-          for p in /health /api/health /healthz; do
+          for p in /api/health; do
             if curl -fsS http://127.0.0.1:4000$p > /dev/null; then echo "health ok at $p"; healthy=1; break; fi
           done
           test "$healthy" = "1"

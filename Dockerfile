@@ -35,4 +35,10 @@ EXPOSE 4000
 WORKDIR /app/server
 USER node
 
+# Liveness only: it touches nothing, so a slow database does not get the
+# container restarted. /readyz is for load balancers. Uses node, which the
+# image already has, so no curl is needed.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||4000)+'/livez').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
 CMD ["node", "dist/server/src/index.js"]

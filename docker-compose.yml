@@ -13,7 +13,7 @@ services:
       - authmesh-data:/app/server/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:4000/api/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/livez"]
       interval: 15s
       timeout: 5s
       retries: 3
