@@ -2,11 +2,13 @@ import { useDialog } from '../utils/useDialog';
 import React, { useRef, useState } from 'react';
 import { AlertTriangle, Plus, X } from 'lucide-react';
 import { ApiKey, CreateApiKeyDto } from '../../../shared/types';
+import { ErrorSummary, type FormProblem } from './ErrorSummary';
 
 interface ApiKeyVaultProps {
   apiKeys: ApiKey[];
   onCreateKey: (dto: CreateApiKeyDto) => Promise<ApiKey & { plaintext_token: string }>;
-  onRevokeKey: (id: string) => Promise<void>;
+  /** Resolves to false when the person backed out of the revoke, so focus stays where it is. */
+  onRevokeKey: (id: string) => Promise<void | boolean>;
 }
 
 const AVAILABLE_SCOPES = [
@@ -35,8 +37,12 @@ export const ApiKeyVault: React.FC<ApiKeyVaultProps> = ({
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [serverError, setServerError] = useState('');
   const nameInputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
   const toggleScope = (scope: string) => {
     if (selectedScopes.includes(scope)) {
@@ -46,9 +52,24 @@ export const ApiKeyVault: React.FC<ApiKeyVaultProps> = ({
     }
   };
 
+  const rpm = Number(rateLimitRpm);
+  const nameProblem = name.trim() ? '' : 'Enter a name for the key, such as the service that will use it.';
+  const scopeProblem = selectedScopes.length > 0 ? '' : 'Choose at least one scope for the key.';
+  const rpmProblem = Number.isInteger(rpm) && rpm >= 5 && rpm <= 1000 ? '' : 'Enter a whole number of requests per minute from 5 to 1000.';
+  const problems: FormProblem[] = [];
+  if (submitted && nameProblem) problems.push({ fieldId: 'apikey-name-input', message: nameProblem });
+  if (submitted && scopeProblem) problems.push({ fieldId: `apikey-scope-${AVAILABLE_SCOPES[0].replace(':', '-')}`, message: scopeProblem });
+  if (submitted && rpmProblem) problems.push({ fieldId: 'apikey-rpm-input', message: rpmProblem });
+  if (serverError) problems.push({ fieldId: 'apikey-name-input', message: serverError });
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || selectedScopes.length === 0) return;
+    setSubmitted(true);
+    setServerError('');
+    if (nameProblem || scopeProblem || rpmProblem) {
+      setAttempt((count) => count + 1);
+      return;
+    }
 
     setIsSubmitting(true);
     try {
@@ -62,6 +83,11 @@ export const ApiKeyVault: React.FC<ApiKeyVaultProps> = ({
       setRevealedToken(result.plaintext_token);
       setName('');
       setSelectedScopes(['users:read']);
+      setSubmitted(false);
+    } catch (reason) {
+      // The values stay in the form so they can be corrected and sent again.
+      setServerError(reason instanceof Error ? reason.message : 'The key could not be created. Check the details and try again.');
+      setAttempt((count) => count + 1);
     } finally {
       setIsSubmitting(false);
     }
@@ -78,6 +104,15 @@ export const ApiKeyVault: React.FC<ApiKeyVaultProps> = ({
     setIsModalOpen(false);
     setRevealedToken(null);
     setCopied(false);
+    setSubmitted(false);
+    setServerError('');
+  };
+
+  // Once a key is revoked its Revoke button is gone. Focus goes to the list
+  // heading, which stays, instead of falling back to the page.
+  const revoke = async (id: string) => {
+    const done = await onRevokeKey(id);
+    if (done !== false) headingRef.current?.focus();
   };
 
   useDialog(isModalOpen, dialogRef, closeModal, nameInputRef);
@@ -86,7 +121,7 @@ export const ApiKeyVault: React.FC<ApiKeyVaultProps> = ({
     <section className="panel" aria-labelledby="keys-title">
       <div className="panel-heading">
         <div>
-          <h2 id="keys-title">API keys</h2>
+          <h2 id="keys-title" ref={headingRef} tabIndex={-1}>API keys</h2>
           <p className="panel-description">Hashed tokens with scoped permissions and a per-key rate limit.</p>
         </div>
         <button className="btn btn-primary" onClick={() => setIsModalOpen(true)}>
@@ -144,7 +179,7 @@ export const ApiKeyVault: React.FC<ApiKeyVaultProps> = ({
                   {!k.revoked_at && (
                     <button
                       className="btn-action danger"
-                      onClick={() => onRevokeKey(k.id)}
+                      onClick={() => void revoke(k.id)}
                       title="Invalidate this token immediately"
                     >
                       Revoke
@@ -195,7 +230,8 @@ export const ApiKeyVault: React.FC<ApiKeyVaultProps> = ({
                 </div>
               </div>
             ) : (
-              <form onSubmit={handleCreate} className="modal-body">
+              <form onSubmit={handleCreate} className="modal-body" noValidate>
+                <ErrorSummary problems={problems} attempt={attempt} />
                 <div className="form-group">
                   <label htmlFor="apikey-name-input">Key name</label>
                   <input
@@ -206,16 +242,23 @@ export const ApiKeyVault: React.FC<ApiKeyVaultProps> = ({
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     className="form-control"
-                    required
+                    aria-required="true"
+                    aria-invalid={(submitted && Boolean(nameProblem)) || Boolean(serverError)}
+                    aria-describedby={serverError || (submitted && nameProblem) ? 'apikey-name-error' : undefined}
+                    autoComplete="off"
                   />
+                  {(serverError || (submitted && nameProblem)) && (
+                    <span id="apikey-name-error" className="field-help is-bad">{serverError || nameProblem}</span>
+                  )}
                 </div>
 
-                <fieldset className="form-group">
+                <fieldset className="form-group" aria-describedby={submitted && scopeProblem ? 'apikey-scope-error' : undefined}>
                   <legend>Scopes</legend>
                   <div className="scope-selection-grid">
                     {AVAILABLE_SCOPES.map((scope) => (
                       <label key={scope} className="checkbox-field">
                         <input
+                          id={`apikey-scope-${scope.replace(':', '-')}`}
                           type="checkbox"
                           checked={selectedScopes.includes(scope)}
                           onChange={() => toggleScope(scope)}
@@ -224,6 +267,7 @@ export const ApiKeyVault: React.FC<ApiKeyVaultProps> = ({
                       </label>
                     ))}
                   </div>
+                  {submitted && scopeProblem && <span id="apikey-scope-error" className="field-help is-bad">{scopeProblem}</span>}
                 </fieldset>
 
                 <div className="form-row">
@@ -237,7 +281,10 @@ export const ApiKeyVault: React.FC<ApiKeyVaultProps> = ({
                       value={rateLimitRpm}
                       onChange={(e) => setRateLimitRpm(e.target.value)}
                       className="form-control"
+                      aria-invalid={submitted && Boolean(rpmProblem)}
+                      aria-describedby={submitted && rpmProblem ? 'apikey-rpm-error' : undefined}
                     />
+                    {submitted && rpmProblem && <span id="apikey-rpm-error" className="field-help is-bad">{rpmProblem}</span>}
                   </div>
 
                   <div className="form-group">

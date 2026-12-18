@@ -1,4 +1,5 @@
 :root {
+  --toast-clearance: 96px; /* room kept below the page for the corner toast, so focus is never hidden under it */
   --paper: #eef2f5;        /* page background, cool slate */
   --surface: #ffffff;      /* panels, tables */
   --ink: #0f1b24;          /* primary text */

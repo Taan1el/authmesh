@@ -136,11 +136,12 @@ export const App: React.FC = () => {
     return result;
   };
 
-  const handleRevokeKey = async (id: string) => {
-    if (!confirm('Revoke this API key? It stops working immediately.')) return;
+  const handleRevokeKey = async (id: string): Promise<boolean> => {
+    if (!confirm('Revoke this API key? It stops working immediately.')) return false;
     await api.revokeKey(id);
     showToast('API key revoked.');
     await loadData();
+    return true;
   };
 
   const keyCount = apiKeys.filter((k) => !k.revoked_at).length;
@@ -152,6 +153,14 @@ export const App: React.FC = () => {
   const [memberDialog, setMemberDialog] = useState(false);
   const [pending, setPending] = useState<{ kind: 'role'; name: string } | { kind: 'member'; email: string } | null>(null);
   const [editError, setEditError] = useState('');
+  // The id of the element that should take focus once a deleted row is gone.
+  const [focusAfterRemoval, setFocusAfterRemoval] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!focusAfterRemoval) return;
+    document.getElementById(focusAfterRemoval)?.focus();
+    setFocusAfterRemoval(null);
+  }, [focusAfterRemoval, workspace.policy]);
 
   useEffect(() => {
     if (isDemoMode) void initializeWorkspace().catch(() => undefined);
@@ -164,13 +173,15 @@ export const App: React.FC = () => {
     : ['sandbox', 'matrix', 'keys', 'users', 'audit', 'tester', 'changes'];
   const tab: ViewId = views.includes(activeTab) ? activeTab : 'matrix';
 
-  const edit = async (change: (current: Policy) => Policy, message?: string) => {
+  const edit = async (change: (current: Policy) => Policy, message?: string): Promise<boolean> => {
     setEditError('');
     try {
       await updatePolicy(change);
       if (message) showToast(message);
+      return true;
     } catch (err) {
       setEditError(err instanceof Error ? err.message : 'The change could not be saved.');
+      return false;
     }
   };
 
@@ -402,10 +413,11 @@ export const App: React.FC = () => {
           onClose={() => setPending(null)}
           onConfirm={() => {
             setPending(null);
+            // The Delete button of this row goes away with the row; focus moves to the list heading.
             void edit(
               (current) => ({ ...current, roles: current.roles.filter((role) => role.name !== deleteRoleTarget.name) }),
               `Deleted role ${deleteRoleTarget.name}.`
-            );
+            ).then((done) => setFocusAfterRemoval(done ? 'matrix-title' : null));
           }}
         >
           {deleteRoleMembers > 0 ? (
@@ -423,7 +435,8 @@ export const App: React.FC = () => {
           onConfirm={() => {
             const email = pending.email;
             setPending(null);
-            void edit((current) => ({ ...current, members: current.members.filter((member) => member.email !== email) }), `Removed ${email}.`);
+            void edit((current) => ({ ...current, members: current.members.filter((member) => member.email !== email) }), `Removed ${email}.`)
+              .then((done) => setFocusAfterRemoval(done ? 'members-title' : null));
           }}
         >
           <p>This removes {pending.email} from the workspace policy.</p>

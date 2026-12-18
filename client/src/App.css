@@ -25,6 +25,15 @@ button, input, select, textarea { font-family: inherit; }
 
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/*
+ * The only thing fixed over the page is the toast in the bottom corner (the
+ * demo bar and the update notice sit in the page flow). Keep that much room
+ * below the scrollport, so a control that takes focus is scrolled clear of the
+ * toast instead of ending up under it. The toast is about 48px tall, two lines
+ * on a phone about 72px, plus its 20px offset.
+ */
+html, .console-main { scroll-padding-bottom: var(--toast-clearance); }
+
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
@@ -105,7 +114,7 @@ button, input, select, textarea { font-family: inherit; }
 
 /* ---------- Main column ---------- */
 
-.console-main { min-width: 0; padding: 24px 32px 48px; }
+.console-main { min-width: 0; padding: 24px 32px var(--toast-clearance); }
 .view { display: flex; flex-direction: column; gap: 32px; max-width: 1080px; }
 
 .panel {
@@ -123,6 +132,7 @@ button, input, select, textarea { font-family: inherit; }
 
 .toast {
   position: fixed; right: 20px; bottom: 20px; z-index: 30; max-width: calc(100vw - 40px);
+  pointer-events: none;
   background: var(--side); color: var(--side-ink); border-radius: var(--radius);
   padding: 12px 16px; box-shadow: 0 4px 16px rgba(15, 27, 36, 0.25);
 }
@@ -335,7 +345,7 @@ td .form-control { margin: -4px 0; width: auto; min-width: 150px; }
   .sidebar-footer { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0 16px; padding: 4px 0 8px; }
   .score-line { padding: 0; margin-right: auto; }
   .side-link { display: none; }
-  .console-main { padding: 20px 16px 32px; }
+  .console-main { padding: 20px 16px var(--toast-clearance); }
   .view { gap: 24px; }
   .panel { padding: 16px; }
   .sandbox-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; }
@@ -381,6 +391,18 @@ td .form-control { margin: -4px 0; width: auto; min-width: 150px; }
 }
 .problem-box .problem-list { border-left: 0; background: transparent; padding: 4px 0 0; }
 .problem-list li { padding: 2px 0; overflow-wrap: anywhere; }
+
+/* Error summary: what went wrong, one link per field. Takes focus after a failed submit. */
+.error-summary {
+  border-left: 3px solid var(--bad); background: color-mix(in srgb, var(--bad) 6%, var(--surface));
+  padding: 8px 12px; margin-bottom: 12px; border-radius: 0 var(--radius) var(--radius) 0;
+}
+.error-summary h3 { font-family: var(--font-heading); font-size: 15px; font-weight: 600; color: var(--bad); }
+.error-summary ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.error-summary li { padding: 2px 0; overflow-wrap: anywhere; }
+.error-summary a { color: var(--bad); text-underline-offset: 3px; display: inline-flex; align-items: center; min-height: 44px; }
+.error-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--bad); }
 .field-help.is-bad { color: var(--bad); }
 
 .diff-report { display: flex; flex-direction: column; gap: 16px; min-width: 0; }

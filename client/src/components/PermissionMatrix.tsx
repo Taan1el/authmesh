@@ -48,7 +48,7 @@ export const PermissionMatrix: React.FC<PermissionMatrixProps> = ({ roles, colum
     <section className="panel" aria-labelledby="matrix-title">
       <div className="panel-heading">
         <div>
-          <h2 id="matrix-title">Role permissions</h2>
+          <h2 id="matrix-title" tabIndex={-1}>Role permissions</h2>
           <p className="panel-description">Which scopes each role grants, directly or through a wildcard.</p>
         </div>
         <div className="panel-heading-meta">

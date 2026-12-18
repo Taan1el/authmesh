@@ -4,6 +4,7 @@ import { checkAccess, requestedPermissionProblem, type CheckResult } from '../..
 import type { Policy } from '../../../shared/policy-file';
 import { PROTECTED_ROUTES } from '../../../shared/routes';
 import { STANDARD_PERMISSIONS } from '../../../shared/validation';
+import { ErrorSummary, type FormProblem } from './ErrorSummary';
 
 interface AccessTesterProps {
   policy: Policy;
@@ -23,7 +24,8 @@ export const AccessTester: React.FC<AccessTesterProps> = ({ policy, sourceLabel 
   const [method, setMethod] = useState('GET');
   const [path, setPath] = useState('/api/protected/billing');
   const [result, setResult] = useState<CheckResult | null>(null);
-  const [formError, setFormError] = useState('');
+  const [formProblem, setFormProblem] = useState<FormProblem | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const subjectListId = useId();
   const permissionListId = useId();
   const pathListId = useId();
@@ -37,21 +39,25 @@ export const AccessTester: React.FC<AccessTesterProps> = ({ policy, sourceLabel 
   const run = (e: React.FormEvent) => {
     e.preventDefault();
     setResult(null);
+    const fail = (fieldId: string, message: string) => {
+      setFormProblem({ fieldId, message });
+      setAttempt((count) => count + 1);
+    };
     if (!subject.trim()) {
-      setFormError(subjectKind === 'member' ? 'Enter a member email or name.' : 'Enter a role name.');
+      fail('tester-subject', subjectKind === 'member' ? 'Enter a member email or name.' : 'Enter a role name.');
       return;
     }
     if (requestKind === 'permission') {
       const problem = requestedPermissionProblem(permission);
       if (problem) {
-        setFormError(problem);
+        fail('tester-permission', problem);
         return;
       }
     } else if (!path.trim()) {
-      setFormError('Enter a request path such as /api/protected/billing.');
+      fail('tester-path', 'Enter a request path such as /api/protected/billing.');
       return;
     }
-    setFormError('');
+    setFormProblem(null);
     setResult(
       checkAccess(
         policy,
@@ -70,6 +76,7 @@ export const AccessTester: React.FC<AccessTesterProps> = ({ policy, sourceLabel 
 
   return (
     <section className="panel" aria-labelledby="tester-title">
+      <ErrorSummary problems={formProblem ? [formProblem] : []} attempt={attempt} />
       <div className="panel-heading">
         <div>
           <h2 id="tester-title">Access test</h2>
@@ -92,6 +99,8 @@ export const AccessTester: React.FC<AccessTesterProps> = ({ policy, sourceLabel 
             value={subject}
             placeholder={subjectKind === 'member' ? 'Email or name' : 'Role name'}
             onChange={(e) => setSubject(e.target.value)}
+            aria-invalid={formProblem?.fieldId === 'tester-subject'}
+            aria-describedby={formProblem?.fieldId === 'tester-subject' ? 'tester-error' : undefined}
             autoComplete="off"
             spellCheck={false}
           />
@@ -118,6 +127,8 @@ export const AccessTester: React.FC<AccessTesterProps> = ({ policy, sourceLabel 
                 value={permission}
                 placeholder="users:read"
                 onChange={(e) => setPermission(e.target.value)}
+                aria-invalid={formProblem?.fieldId === 'tester-permission'}
+                aria-describedby={formProblem?.fieldId === 'tester-permission' ? 'tester-error' : undefined}
                 autoComplete="off"
                 spellCheck={false}
               />
@@ -143,6 +154,8 @@ export const AccessTester: React.FC<AccessTesterProps> = ({ policy, sourceLabel 
                   list={pathListId}
                   value={path}
                   onChange={(e) => changePath(e.target.value)}
+                  aria-invalid={formProblem?.fieldId === 'tester-path'}
+                  aria-describedby={formProblem?.fieldId === 'tester-path' ? 'tester-error' : undefined}
                   autoComplete="off"
                   spellCheck={false}
                 />
@@ -157,7 +170,7 @@ export const AccessTester: React.FC<AccessTesterProps> = ({ policy, sourceLabel 
         </div>
       </form>
 
-      {formError && <p role="alert" className="is-bad tester-error">{formError}</p>}
+      {formProblem && <p id="tester-error" className="is-bad tester-error">{formProblem.message}</p>}
 
       <div role="status" className="tester-result-region">
         {result && <ResultCard result={result} />}

@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Dialog } from './Dialog';
 import { DiffReport } from './DiffReport';
+import { ErrorSummary, type FormProblem } from './ErrorSummary';
 import { diffPolicies } from '../../../shared/policy-diff';
 import {
   isValidRoleNameText,
@@ -39,6 +40,7 @@ export const RoleDialog: React.FC<RoleDialogProps> = ({ policy, role, onSave, on
   const [description, setDescription] = useState(role?.description ?? '');
   const [permissionText, setPermissionText] = useState(role ? role.permissions.join('\n') : '');
   const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const firstRef = useRef<HTMLInputElement>(null);
   const permissionRef = useRef<HTMLTextAreaElement>(null);
@@ -84,6 +86,7 @@ export const RoleDialog: React.FC<RoleDialogProps> = ({ policy, role, onSave, on
       onClose();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The role could not be saved.');
+      setAttempt((count) => count + 1);
     } finally {
       setSaving(false);
     }
@@ -137,7 +140,7 @@ export const RoleDialog: React.FC<RoleDialogProps> = ({ policy, role, onSave, on
             </ul>
           </div>
         )}
-        {error && <p role="alert" className="is-bad">{error}</p>}
+        <ErrorSummary problems={error ? [{ fieldId: 'role-permissions-input', message: error }] : []} attempt={attempt} />
 
         <section aria-label="What this change does" className="dialog-preview">
           <h4>What this change does</h4>
@@ -167,6 +170,8 @@ export const MemberDialog: React.FC<MemberDialogProps> = ({ policy, onSave, onCl
   const [role, setRole] = useState(policy.roles[0]?.name ?? '');
   const [status, setStatus] = useState<MemberStatus>('active');
   const [touched, setTouched] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const emailRef = useRef<HTMLInputElement>(null);
@@ -180,22 +185,35 @@ export const MemberDialog: React.FC<MemberDialogProps> = ({ policy, onSave, onCl
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setTouched(true);
-    if (emailProblem || roleProblem) return;
-    setSaving(true);
+    setSubmitted(true);
     setError('');
+    if (emailProblem || roleProblem) {
+      setAttempt((count) => count + 1);
+      return;
+    }
+    setSaving(true);
     try {
       await onSave({ email: trimmed, name: name.trim(), role, status });
       onClose();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The member could not be saved.');
+      setAttempt((count) => count + 1);
     } finally {
       setSaving(false);
     }
   };
 
+  // The same text appears beside the field and in the summary. The summary only
+  // shows after a submit; the text beside a field also shows once it was left.
+  const problems: FormProblem[] = [];
+  if (submitted && emailProblem) problems.push({ fieldId: 'member-email-input', message: emailProblem });
+  if (submitted && roleProblem) problems.push({ fieldId: 'member-role-select', message: roleProblem });
+  if (error) problems.push({ fieldId: 'member-email-input', message: error });
+
   return (
     <Dialog title="Add member" onClose={onClose} initialFocusRef={emailRef}>
       <form onSubmit={submit} className="dialog-form" noValidate>
+        <ErrorSummary problems={problems} attempt={attempt} />
         <div className="form-group">
           <label htmlFor="member-email-input">Email</label>
           <input
@@ -205,11 +223,12 @@ export const MemberDialog: React.FC<MemberDialogProps> = ({ policy, onSave, onCl
             className="form-control"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
+            onBlur={() => { if (email) setTouched(true); }}
             aria-invalid={touched && Boolean(emailProblem)}
             aria-describedby={touched && emailProblem ? 'member-email-error' : undefined}
             autoComplete="off"
           />
-          {touched && emailProblem && <span id="member-email-error" className="field-help is-bad" role="alert">{emailProblem}</span>}
+          {touched && emailProblem && <span id="member-email-error" className="field-help is-bad">{emailProblem}</span>}
         </div>
         <div className="form-group">
           <label htmlFor="member-name-input">Name (optional)</label>
@@ -221,7 +240,7 @@ export const MemberDialog: React.FC<MemberDialogProps> = ({ policy, onSave, onCl
             <select id="member-role-select" className="form-control" value={role} onChange={(e) => setRole(e.target.value)}>
               {policy.roles.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
             </select>
-            {roleProblem && <span className="field-help is-bad" role="alert">{roleProblem}</span>}
+            {submitted && roleProblem && <span id="member-role-error" className="field-help is-bad">{roleProblem}</span>}
           </div>
           <div className="form-group">
             <label htmlFor="member-status-select">Status</label>
@@ -231,7 +250,6 @@ export const MemberDialog: React.FC<MemberDialogProps> = ({ policy, onSave, onCl
             </select>
           </div>
         </div>
-        {error && <p role="alert" className="is-bad">{error}</p>}
         <div className="modal-footer">
           <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
           <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving' : 'Add member'}</button>

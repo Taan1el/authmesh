@@ -16,7 +16,7 @@ export const PolicyMembers: React.FC<PolicyMembersProps> = ({ policy, onAdd, onC
   <section className="panel" aria-labelledby="members-title">
     <div className="panel-heading">
       <div>
-        <h2 id="members-title">Members</h2>
+        <h2 id="members-title" tabIndex={-1}>Members</h2>
         <p className="panel-description">Who holds which role in this policy. A suspended member is denied everything.</p>
       </div>
       <div className="panel-heading-meta">

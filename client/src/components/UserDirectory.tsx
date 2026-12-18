@@ -2,6 +2,8 @@ import { useDialog } from '../utils/useDialog';
 import React, { useRef, useState } from 'react';
 import { Lock, Plus, ShieldAlert, X } from 'lucide-react';
 import { CreateUserDto, RoleName, User } from '../../../shared/types';
+import { isValidEmail } from '../../../shared/validation';
+import { ErrorSummary, type FormProblem } from './ErrorSummary';
 
 interface UserDirectoryProps {
   users: User[];
@@ -33,22 +35,45 @@ export const UserDirectory: React.FC<UserDirectoryProps> = ({
   const [role, setRole] = useState<RoleName>('developer');
   const [mfaEnabled, setMfaEnabled] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [serverError, setServerError] = useState('');
   const nameInputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
-  const closeModal = () => setIsModalOpen(false);
+  const closeModal = () => {
+    setIsModalOpen(false);
+    setSubmitted(false);
+    setServerError('');
+  };
   useDialog(isModalOpen, dialogRef, closeModal, nameInputRef);
+
+  const nameProblem = name.trim() ? '' : 'Enter the full name of the person you are inviting.';
+  const emailProblem = isValidEmail(email.trim()) ? '' : 'Enter an email address such as name@example.com.';
+  const problems: FormProblem[] = [];
+  if (submitted && nameProblem) problems.push({ fieldId: 'invite-name-input', message: nameProblem });
+  if (submitted && emailProblem) problems.push({ fieldId: 'invite-email-input', message: emailProblem });
+  if (serverError) problems.push({ fieldId: 'invite-email-input', message: serverError });
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !email) return;
+    setSubmitted(true);
+    setServerError('');
+    if (nameProblem || emailProblem) {
+      setAttempt((count) => count + 1);
+      return;
+    }
 
     setIsSubmitting(true);
     try {
-      await onCreateUser({ name, email, role, mfa_enabled: mfaEnabled });
+      await onCreateUser({ name: name.trim(), email: email.trim(), role, mfa_enabled: mfaEnabled });
       setName('');
       setEmail('');
-      setIsModalOpen(false);
+      closeModal();
+    } catch (reason) {
+      // The values stay in the form so they can be corrected and sent again.
+      setServerError(reason instanceof Error ? reason.message : 'The invitation could not be sent. Check the details and try again.');
+      setAttempt((count) => count + 1);
     } finally {
       setIsSubmitting(false);
     }
@@ -157,7 +182,8 @@ export const UserDirectory: React.FC<UserDirectoryProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleCreate} className="modal-body">
+            <form onSubmit={handleCreate} className="modal-body" noValidate>
+              <ErrorSummary problems={problems} attempt={attempt} />
               <div className="form-group">
                 <label htmlFor="invite-name-input">Full name</label>
                 <input
@@ -168,8 +194,12 @@ export const UserDirectory: React.FC<UserDirectoryProps> = ({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   className="form-control"
-                  required
+                  aria-required="true"
+                  aria-invalid={submitted && Boolean(nameProblem)}
+                  aria-describedby={submitted && nameProblem ? 'invite-name-error' : undefined}
+                  autoComplete="off"
                 />
+                {submitted && nameProblem && <span id="invite-name-error" className="field-help is-bad">{nameProblem}</span>}
               </div>
 
               <div className="form-group">
@@ -181,8 +211,14 @@ export const UserDirectory: React.FC<UserDirectoryProps> = ({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="form-control"
-                  required
+                  aria-required="true"
+                  aria-invalid={(submitted && Boolean(emailProblem)) || Boolean(serverError)}
+                  aria-describedby={serverError ? 'invite-email-error' : submitted && emailProblem ? 'invite-email-error' : undefined}
+                  autoComplete="off"
                 />
+                {(serverError || (submitted && emailProblem)) && (
+                  <span id="invite-email-error" className="field-help is-bad">{serverError || emailProblem}</span>
+                )}
               </div>
 
               <div className="form-group">
