@@ -88,6 +88,12 @@ None of these are required to run the defaults shown above.
 | Variable | Used by | Default | Purpose |
 |---|---|---|---|
 | `PORT` | server | `4000` | Port the Express gateway listens on. See `server/.env.example`. |
+| `TRUST_PROXY` | server | `0` (off) | How many reverse proxies sit in front of the server. Only that many `X-Forwarded-For` entries are believed, for rate limits and the address in the audit log. A number from 0 to 10; `true` is refused. |
+| `LOG_LEVEL` | server | `info` (`silent` under test) | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. Logs are JSON, one line per event, on stdout. |
+| `RATE_LIMIT_AUTH_RPM` | server | `60` | Requests per minute per client address on routes that check a credential: `/api/auth/evaluate` and `/api/protected/*`. |
+| `RATE_LIMIT_COSTLY_RPM` | server | `60` | Requests per minute per client address on `/api/audit`, `/api/metrics`, `/api/auth/verify-chain` and `POST /api/keys`. |
+| `RATE_LIMIT_WRITE_RPM` | server | `60` | Requests per minute per client address on administrative changes (users, roles, key revocation). |
+| `SHUTDOWN_TIMEOUT_MS` | server | `10000` | How long to wait for open requests on SIGTERM or SIGINT before closing the rest and exiting. |
 | `VITE_PORT` | client (dev only) | `5173` | Port the Vite dev server listens on. See `client/.env.example`. |
 | `VITE_API_TARGET` | client (dev only) | `http://localhost:4000` | Where the Vite dev server proxies `/api` requests, for when the server runs on a different port. |
 | `VITE_DEMO_MODE` | client (build only) | unset | Set to `true` to build the in-browser demo instead of the real API client. Set automatically by `npm run build:pages` via `client/.env.pages`; you should not need to set it by hand. |
@@ -160,7 +166,10 @@ authmesh/
     src/components/        Header, StatsBar, PermissionMatrix, ApiKeyVault, UserDirectory, AuditLedgerFeed, SecuritySandbox, DemoBanner
     src/services/           api.ts (real), demoApi.ts + demoDatabase.ts + demoRepositories.ts + demoSeed.ts (browser demo), index.ts (the switch)
   server/                  Express API
-    src/app.ts             Express app: CORS, JSON body parsing, API mount, static client build
+    src/app.ts             Express app: request ids and logs, security headers, JSON body limits, API mount, health probes, static client build
+    src/config.ts          Settings read from the environment and checked at start
+    src/logger.ts          pino logger with redaction of keys, tokens and cookies
+    src/lifecycle.ts       SIGTERM and SIGINT handling
     src/db/                node:sqlite schema, connection and seed data
     src/repositories/       SQLite implementations of the shared repository interfaces
     src/controllers/        Request validation and response shaping
@@ -172,20 +181,33 @@ authmesh/
 
 ## API reference
 
-All routes are mounted under `/api`. Successful responses are `{ "success": true, "data": ... }` except `/api/health` (no wrapper) and the four `/api/protected/*` sandbox routes (`{ "success": true, "message": ..., "actor": ..., ... }`, no `data` key). Errors are always `{ "success": false, "error": "..." }`. Checked against `server/src/routes/api.routes.ts` and its controllers.
+All routes are mounted under `/api`, apart from the two probes `/livez` and `/readyz`. Successful responses are `{ "success": true, "data": ... }` except `/api/health` (no wrapper) and the four `/api/protected/*` sandbox routes (`{ "success": true, "message": ..., "actor": ..., ... }`, no `data` key). Checked against `server/src/routes/api.routes.ts` and its controllers.
+
+Errors are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): `type`, `title`, `status`, `detail` and `instance` (the request id), plus the older `success: false` and `error` fields, which hold the same text as `detail`. A 500 never carries a stack trace, SQL or a file path; the cause is in the server log under the same request id. Status codes: 400 for input that is not on the allowlist (unknown fields, wrong types, values too long), 401 for an unrecognized key, 403 for a refused caller, 412 when `If-Match` does not match, 413 for a body over 16 KB, 415 for a body that is not JSON, 429 with `Retry-After` for a rate limit.
+
+Every response carries `X-Request-Id`: a valid incoming one (8 to 64 letters, digits, dot, dash or underscore) is kept, anything else is replaced. Responses under `/api` are `Cache-Control: no-store`, and every response has HSTS, `nosniff`, a strict `Referrer-Policy`, a `Permissions-Policy` that denies camera, microphone and geolocation, `Cross-Origin-Opener-Policy: same-origin` and a Content-Security-Policy with the same sources as the Pages build. There is no CORS: nothing but the console served by this server calls the API from a browser.
+
+Rate limits: each API key has its own quota (`rate_limit_rpm`), and each client address has three more, set with `RATE_LIMIT_*_RPM` (see the table above). They are counted in memory by the same sliding-window class, so they reset on restart and are not shared between instances. Behind a reverse proxy set `TRUST_PROXY` to the number of proxies, or every client shares the proxy's address.
+
+Single users, roles and keys are readable at `GET /api/users/:id`, `/api/roles/:name` and `/api/keys/:id` with a strong `ETag`. The routes that change one (role, status, permissions, revoke) send the new `ETag` back and honor `If-Match`: a stale value is a 412 and nothing changes. `If-Match` is optional.
 
 | Method | Path | Body / query | Notes |
 |---|---|---|---|
 | GET | `/api/health` | - | `{ status, timestamp }` |
+| GET | `/livez` | - | `{ status: "alive" }`. Touches nothing; used by the container health check |
+| GET | `/readyz` | - | `{ status: "ready" }` after a database check; 503 when the database cannot be reached or the server is shutting down |
 | POST | `/api/auth/evaluate` | `{ token? , user_id?, permission, resource }` | Dry-run permission check; returns an `AccessEvaluationResult` without hitting a real resource |
 | GET | `/api/auth/verify-chain` | - | Walks the audit ledger and reports whether the hash chain is intact |
 | GET | `/api/users` | - | List tenant members |
+| GET | `/api/users/:id` | - | One member, with an `ETag`; 404 unknown user |
 | POST | `/api/users` | `{ name, email, role, mfa_enabled? }` | 400 on invalid email/role or a duplicate email |
 | PATCH | `/api/users/:id/role` | `{ role }` | 404 unknown user, 400 unknown role |
 | PATCH | `/api/users/:id/status` | `{ status: "active" \| "suspended" }` | 404 unknown user |
 | GET | `/api/roles` | - | List roles with their permission sets |
+| GET | `/api/roles/:name` | - | One role, with an `ETag`; 404 unknown role |
 | PUT | `/api/roles/:name/permissions` | `{ permissions: string[] }` | 404 unknown role, 400 malformed permission string |
 | GET | `/api/keys` | - | List API keys (masked prefix only, never the token or hash) |
+| GET | `/api/keys/:id` | - | One key, with an `ETag`; 404 unknown key |
 | POST | `/api/keys` | `{ name, scopes, rate_limit_rpm?, expires_in_days? }` | Returns `plaintext_token` once; 400 on empty scopes |
 | DELETE | `/api/keys/:id` | - | Revokes immediately; 404 unknown key |
 | GET | `/api/audit` | `?limit=` (default 100, max 500) | Most recent ledger entries first |
@@ -200,6 +222,8 @@ Every `/api/protected/*` route identifies the actor from either an `Authorizatio
 ## Testing
 
 - **RBAC and tenant logic** (`server/test`, via `supertest`): the happy path for every route, permission grants and denials by role and by API key scope, rate-limit enforcement, revoked/expired keys, input validation (400s), the 404 path, and that error responses never leak internal detail.
+- **Authorization matrix** (`server/test/authz-matrix.test.ts`): one table that sends every guarded route a request with no credentials, a key or member from another organization's gateway, a key with the wrong scope, a member whose role grants nothing, a revoked key, an expired key, a suspended member, a key with the right scope and the owner, and checks the status, the response body and the log line each one gets. A second test lists every route the server registers and fails if one is neither guarded nor listed as open on purpose. The server has no per-tenant separation inside one deployment, so "another tenant" means another gateway with its own database.
+- **Server hardening** (`server/test`): security headers and CORS, body limits and content types, the problem format and a forced 500, allowlist validation, per-address rate limits, `If-Match`, log lines and redaction, probes and shutdown, SQLite settings and migrations from a 1.1.0 database, the audit ledger with events in one millisecond, and the container files.
 - **Client** (`client/src/test`, React Testing Library): dashboard rendering across every tab, the sandbox's dispatch flow (including a regression test for a bug where the first request could be sent with no selected user), keyboard access to the endpoint picker, and the create-key modal's dialog semantics and focus handling.
 - **Demo adapter** (`client/src/test/demoApi.test.ts`): the same RBAC and tenant behavior as the server tests, run against the in-memory store: seeded data, user and key administration, permission grants/denials, rate limiting, the audit hash chain, reset, and persistence across a simulated page reload.
 - **Accessibility** (`client/src/test/Accessibility.test.tsx`, `vitest-axe`): automated WCAG 2 A and AA checks on every sidebar view and both dialogs, plus keyboard tests for the sidebar tabs and the dialog focus trap. Color contrast cannot be computed in jsdom, so it is checked outside the test suite.
@@ -215,7 +239,7 @@ Run everything with `npm test` (or `npm run test:server` / `npm run test:client`
 ```bash
 docker compose up --build
 ```
-Serves the built client and API together at **http://localhost:4000**. The image runs as the unprivileged `node` user. Docker was not available while preparing this repository, so the image is only verified by the `docker` job in CI (`docker build`); if `docker compose up` does not work for you, please open an issue.
+Serves the built client and API together at **http://localhost:4000**. The image runs as the unprivileged `node` user and has a health check that calls `/livez` with node. Stopping the container (SIGTERM) makes `/readyz` answer 503, closes idle connections, lets open requests finish for up to `SHUTDOWN_TIMEOUT_MS`, closes the database and exits. Docker was not available while preparing this repository, so the image is only verified by the `docker` job in CI (`docker build`); if `docker compose up` does not work for you, please open an issue.
 
 ### GitHub Pages
 `.github/workflows/pages.yml` runs `npm run build:pages` and publishes `client/dist` on every push to `main`. The deploy step is skipped while the repository is private and starts working once it is made public.
@@ -225,6 +249,8 @@ Serves the built client and API together at **http://localhost:4000**. The image
 - There is no login or session of its own: the console and the sandbox identify an actor by an API key or by picking a user id directly, which is realistic for a gateway sitting behind something else but is not a substitute for real authentication in front of it.
 - The audit ledger's hash chain proves the log was not edited after the fact; it does not, by itself, stop someone with direct database access from truncating the table and starting a new chain. Treat it as tamper-evidence, not tamper-proofing.
 - Rate limiting is in-memory and per-process; it resets on restart and is not shared across multiple server instances.
+- The administrative routes (`/api/users`, `/api/roles`, `/api/keys`, `/api/audit`, `/api/metrics`, `/api/auth/*`) have no login of their own. They are rate limited per client address and validated, but anyone who can reach the server can call them. The server seeds a sample organization, including two sample API keys with well-known tokens, the first time it starts on an empty database; do not expose a gateway you have not emptied and put behind your own authentication.
+- The audit ledger is ordered by a sequence number stored with each entry, not by time, so entries written in the same millisecond keep their order. Databases from 1.1.0 and earlier are upgraded on start: the server numbers the existing entries in chain order. A database written by a newer version is refused.
 - The GitHub Pages demo stores its data in the browser's localStorage: it is per-browser, not shared between visitors, and can be cleared by the browser (private windows, storage limits) at any time.
 - The policy designer checks a policy against the same matching rules as the gateway but it is not connected to one: it cannot change a running server. It has no role inheritance and no per-tenant separation, because the server has neither; the optional `tenant` is only a label.
 - This has not had a professional security review. Treat it as a working implementation of RBAC, scoped credentials and tamper-evident logging, not as a drop-in production auth gateway.
