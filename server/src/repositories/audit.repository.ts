@@ -8,7 +8,7 @@ export class AuditRepository implements IAuditRepository {
   constructor(private db: DatabaseSync) {}
 
   listAuditEvents(limit = 100): AuditEvent[] {
-    const stmt = this.db.prepare('SELECT * FROM audit_ledger ORDER BY created_at DESC LIMIT ?;');
+    const stmt = this.db.prepare('SELECT * FROM audit_ledger ORDER BY seq DESC LIMIT ?;');
     const rows = stmt.all(limit) as any[];
 
     return rows.map((r) => ({
@@ -29,7 +29,7 @@ export class AuditRepository implements IAuditRepository {
   }
 
   getLatestAuditHash(): string {
-    const stmt = this.db.prepare('SELECT hash FROM audit_ledger ORDER BY created_at DESC LIMIT 1;');
+    const stmt = this.db.prepare('SELECT hash FROM audit_ledger ORDER BY seq DESC LIMIT 1;');
     const row = stmt.get() as any;
     return row?.hash || GENESIS_HASH;
   }
@@ -47,41 +47,60 @@ export class AuditRepository implements IAuditRepository {
   }): AuditEvent {
     const id = crypto.randomUUID();
     const nowIso = new Date().toISOString();
-    const prevHash = this.getLatestAuditHash();
     const detailsStr = JSON.stringify(data.details || {});
 
-    const hash = calculateAuditHash({
-      prev_hash: prevHash,
-      actor_id: data.actor_id,
-      action: data.action,
-      resource: data.resource,
-      status: data.status,
-      created_at: nowIso,
-      details: detailsStr,
-    });
+    // Reading the latest entry and inserting the next one is one transaction
+    // taken with the write lock, so two writers (two events in one
+    // millisecond, or two processes) cannot both chain onto the same entry.
+    // The order is the stored sequence number, never the timestamp.
+    let prevHash = GENESIS_HASH;
+    let hash = '';
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      const latest = this.db.prepare('SELECT hash, seq FROM audit_ledger ORDER BY seq DESC LIMIT 1;').get() as
+        | { hash: string; seq: number }
+        | undefined;
+      prevHash = latest?.hash ?? GENESIS_HASH;
+      const seq = (latest?.seq ?? 0) + 1;
 
-    const stmt = this.db.prepare(`
-      INSERT INTO audit_ledger (
-        id, actor_type, actor_id, actor_name, action, resource,
-        status, ip_address, user_agent, details, prev_hash, hash, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-    `);
+      hash = calculateAuditHash({
+        prev_hash: prevHash,
+        actor_id: data.actor_id,
+        action: data.action,
+        resource: data.resource,
+        status: data.status,
+        created_at: nowIso,
+        details: detailsStr,
+      });
 
-    stmt.run(
-      id,
-      data.actor_type,
-      data.actor_id,
-      data.actor_name,
-      data.action,
-      data.resource,
-      data.status,
-      data.ip_address || '127.0.0.1',
-      data.user_agent || 'AuthMesh Agent',
-      detailsStr,
-      prevHash,
-      hash,
-      nowIso
-    );
+      this.db
+        .prepare(`
+          INSERT INTO audit_ledger (
+            id, actor_type, actor_id, actor_name, action, resource,
+            status, ip_address, user_agent, details, prev_hash, hash, created_at, seq
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        `)
+        .run(
+          id,
+          data.actor_type,
+          data.actor_id,
+          data.actor_name,
+          data.action,
+          data.resource,
+          data.status,
+          data.ip_address || '127.0.0.1',
+          data.user_agent || 'AuthMesh Agent',
+          detailsStr,
+          prevHash,
+          hash,
+          nowIso,
+          seq
+        );
+      this.db.exec('COMMIT;');
+    } catch (error) {
+      this.db.exec('ROLLBACK;');
+      throw error;
+    }
 
     return {
       id,
@@ -101,7 +120,7 @@ export class AuditRepository implements IAuditRepository {
   }
 
   verifyAuditChain(): { valid: boolean; totalBlocks: number; brokenBlockId?: string } {
-    const stmt = this.db.prepare('SELECT * FROM audit_ledger ORDER BY created_at ASC;');
+    const stmt = this.db.prepare('SELECT * FROM audit_ledger ORDER BY seq ASC;');
     const rows = stmt.all() as any[];
 
     let prevExpectedHash = GENESIS_HASH;

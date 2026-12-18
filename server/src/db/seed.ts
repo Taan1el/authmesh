@@ -76,8 +76,8 @@ export function seedDatabase(db: DatabaseSync): void {
   const insertAudit = db.prepare(`
     INSERT INTO audit_ledger (
       id, actor_type, actor_id, actor_name, action, resource,
-      status, ip_address, user_agent, details, prev_hash, hash, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+      status, ip_address, user_agent, details, prev_hash, hash, created_at, seq
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
   `);
 
   const genesisPrevHash = GENESIS_HASH;
@@ -105,7 +105,8 @@ export function seedDatabase(db: DatabaseSync): void {
     a1Details,
     genesisPrevHash,
     a1Hash,
-    past2h
+    past2h,
+    1
   );
 
   const a2Details = JSON.stringify({ scopes: ['deploy:read', 'deploy:execute'], key_name: 'CI/CD Production Deployment Token' });
@@ -132,6 +133,7 @@ export function seedDatabase(db: DatabaseSync): void {
     a2Details,
     a1Hash,
     a2Hash,
-    past30m
+    past30m,
+    2
   );
 }
