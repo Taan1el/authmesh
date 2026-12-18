@@ -13,8 +13,10 @@ import { TenantController } from '../controllers/tenant.controller.js';
 import { createRbacMiddleware } from '../middleware/rbac.middleware.js';
 import { hashApiKey } from '../utils/crypto.js';
 import { requireRoute } from '../../../shared/routes.js';
+import { ipRateLimit } from '../middleware/rate-limit.js';
+import { DEFAULT_RATE_LIMITS, type RateLimitConfig } from '../config.js';
 
-export function createApiRouter(db: DatabaseSync): Router {
+export function createApiRouter(db: DatabaseSync, limits: RateLimitConfig = DEFAULT_RATE_LIMITS): Router {
   const router = Router();
 
   // Repositories
@@ -39,33 +41,50 @@ export function createApiRouter(db: DatabaseSync): Router {
   const authController = new AuthController(authService, tenantService);
   const tenantController = new TenantController(tenantService);
 
+  // Per client address limits, on top of the per API key quota above. They
+  // use the same sliding-window class, in their own instance so an address
+  // and a key can never share a counter.
+  const addressLimiter = new RateLimiterService();
+  // Routes that check a credential also write a ledger entry for every
+  // failure, so an address that guesses keys must not be able to flood it.
+  const credentialLimit = ipRateLimit(addressLimiter, 'auth', limits.authRpm);
+  // Routes that read the whole ledger or generate keys.
+  const costlyLimit = ipRateLimit(addressLimiter, 'costly', limits.costlyRpm);
+  // Administrative changes.
+  const writeLimit = ipRateLimit(addressLimiter, 'write', limits.writeRpm);
+
   // Healthcheck
   router.get('/health', (_req, res) => {
     res.json({ status: 'healthy', timestamp: new Date().toISOString() });
   });
 
   // Access Evaluation & Chain Verification
-  router.post('/auth/evaluate', authController.evaluate);
-  router.get('/auth/verify-chain', authController.verifyChain);
+  router.post('/auth/evaluate', credentialLimit, authController.evaluate);
+  router.get('/auth/verify-chain', costlyLimit, authController.verifyChain);
 
-  // Tenant Administration
+  // Tenant Administration. These routes have no login of their own, see
+  // "Design notes and limitations" in the README. Single records send a strong
+  // ETag, and the routes that change one honor If-Match when it is sent.
   router.get('/users', tenantController.listUsers);
-  router.post('/users', tenantController.createUser);
-  router.patch('/users/:id/role', tenantController.updateUserRole);
-  router.patch('/users/:id/status', tenantController.updateUserStatus);
+  router.get('/users/:id', tenantController.getUser);
+  router.post('/users', writeLimit, tenantController.createUser);
+  router.patch('/users/:id/role', writeLimit, tenantController.updateUserRole);
+  router.patch('/users/:id/status', writeLimit, tenantController.updateUserStatus);
 
   router.get('/roles', tenantController.listRoles);
-  router.put('/roles/:name/permissions', tenantController.updateRolePermissions);
+  router.get('/roles/:name', tenantController.getRole);
+  router.put('/roles/:name/permissions', writeLimit, tenantController.updateRolePermissions);
 
   router.get('/keys', tenantController.listKeys);
-  router.post('/keys', tenantController.createKey);
-  router.delete('/keys/:id', tenantController.revokeKey);
+  router.get('/keys/:id', tenantController.getKey);
+  router.post('/keys', costlyLimit, tenantController.createKey);
+  router.delete('/keys/:id', writeLimit, tenantController.revokeKey);
 
-  router.get('/audit', tenantController.listAudit);
-  router.get('/metrics', tenantController.getMetrics);
+  router.get('/audit', costlyLimit, tenantController.listAudit);
+  router.get('/metrics', costlyLimit, tenantController.getMetrics);
 
   // Guarded Sandbox Simulation Endpoints
-  router.get('/protected/billing', guard('GET', '/protected/billing'), (req, res) => {
+  router.get('/protected/billing', credentialLimit, guard('GET', '/protected/billing'), (req, res) => {
     res.json({
       success: true,
       message: 'Access granted to confidential FinTech billing records',
@@ -78,7 +97,7 @@ export function createApiRouter(db: DatabaseSync): Router {
     });
   });
 
-  router.post('/protected/billing/invoice', guard('POST', '/protected/billing/invoice'), (req, res) => {
+  router.post('/protected/billing/invoice', credentialLimit, guard('POST', '/protected/billing/invoice'), (req, res) => {
     res.json({
       success: true,
       message: 'Invoice successfully generated and sent to SEPA billing gateway',
@@ -86,7 +105,7 @@ export function createApiRouter(db: DatabaseSync): Router {
     });
   });
 
-  router.get('/protected/users', guard('GET', '/protected/users'), (req, res) => {
+  router.get('/protected/users', credentialLimit, guard('GET', '/protected/users'), (req, res) => {
     res.json({
       success: true,
       message: 'Access granted to internal user roster',
@@ -94,7 +113,7 @@ export function createApiRouter(db: DatabaseSync): Router {
     });
   });
 
-  router.post('/protected/deploy', guard('POST', '/protected/deploy'), (req, res) => {
+  router.post('/protected/deploy', credentialLimit, guard('POST', '/protected/deploy'), (req, res) => {
     res.json({
       success: true,
       message: 'Production Kubernetes deployment triggered successfully',

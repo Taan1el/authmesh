@@ -28,6 +28,24 @@ export class TenantService {
     return this.userRepo.listUsers();
   }
 
+  getUser(userId: string): User {
+    const user = this.userRepo.getUserById(userId);
+    if (!user) throw notFound('User not found');
+    return user;
+  }
+
+  getRole(name: RoleName): Role {
+    const role = this.roleRepo.getRoleByName(name);
+    if (!role) throw notFound('Role not found');
+    return role;
+  }
+
+  getApiKey(keyId: string): ApiKey {
+    const key = this.apiKeyRepo.getApiKeyById(keyId);
+    if (!key) throw notFound('API key not found');
+    return key;
+  }
+
   createUser(dto: CreateUserDto, actorName = 'Admin'): User {
     if (!isValidEmail(dto.email)) {
       throw badRequest('email must be a valid email address');
